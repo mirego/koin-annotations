@@ -18,6 +18,10 @@ package org.koin.compiler
 import com.google.devtools.ksp.processing.*
 import com.google.devtools.ksp.symbol.KSAnnotated
 import org.koin.compiler.KspOptions.*
+import org.koin.compiler.cache.CacheConverter
+import org.koin.compiler.cache.DefinitionCache
+import org.koin.compiler.generator.CachedApplicationWriter
+import org.koin.compiler.generator.CachedModuleWriter
 import org.koin.compiler.generator.GenerationConfig
 import org.koin.compiler.generator.KoinCodeGenerator
 import org.koin.compiler.generator.generateProxies
@@ -42,6 +46,9 @@ class BuilderProcessor(
     private val koinMetaDataScanner = KoinMetaDataScanner(logger)
     private val metaTagScanner = KoinTagMetaDataScanner(logger)
 
+    private val definitionCache = DefinitionCache()
+    private var codeAlreadyGenerated = false
+
     override fun process(resolver: Resolver): List<KSAnnotated> {
         initComponents(resolver)
 
@@ -53,9 +60,10 @@ class BuilderProcessor(
         logger.logging("Scan symbols ...")
 
         val invalidSymbols = koinMetaDataScanner.findInvalidSymbols(resolver)
+        val isFinalRound = invalidSymbols.isEmpty()
+
         if (invalidSymbols.isNotEmpty()) {
-            logger.logging("Invalid symbols found (${invalidSymbols.size}), waiting for next round")
-            return invalidSymbols
+            logger.logging("Invalid symbols found (${invalidSymbols.size}), will process valid symbols and defer invalid ones")
         }
 
         val defaultModule = KoinMetaData.Module(
@@ -64,40 +72,98 @@ class BuilderProcessor(
             isDefault = true,
         )
 
+        val cachedModules = definitionCache.getAllModules()
+        val preexistingModules = if (cachedModules.isNotEmpty()) {
+            logger.logging("Multi-round processing: Recreating ${cachedModules.size} modules from cache for definition matching")
+            cachedModules.map { cached ->
+                KoinMetaData.Module(
+                    packageName = cached.packageName,
+                    name = cached.name,
+                    componentsScan = cached.componentsScan.map { KoinMetaData.Module.ComponentScan(it) }.toSet()
+                ).also {
+                    it.alreadyGenerated = true
+                }
+            }
+        } else {
+            emptyList()
+        }
+
         logger.logging("Build metadata ...")
         val moduleList = koinMetaDataScanner.scanKoinModulesAndDefinitions(
             defaultModule,
-            resolver
+            resolver,
+            preexistingModules
         )
+
+        moduleList.filter { !it.isDefault }.forEach { module ->
+            if (!definitionCache.hasModule(module.fullpath)) {
+                val cachedModule = CacheConverter.convertModule(module)
+                definitionCache.addModule(cachedModule)
+                logger.logging("Cached module: ${module.fullpath}")
+            }
+        }
+
+        moduleList.forEach { module ->
+            val moduleKey = module.fullpath
+            module.definitions.forEach { definition ->
+                val cachedDef = CacheConverter.convertDefinition(definition, moduleKey)
+                if (definitionCache.addDefinition(cachedDef)) {
+                    logger.logging("Cached definition: ${definition.label} -> module ${moduleKey}")
+                }
+            }
+        }
+
+        defaultModule.definitions.forEach { definition ->
+            val targetModule = definitionCache.findModuleForPackage(definition.packageName)
+            val moduleKey = targetModule?.key ?: defaultModule.fullpath
+            val cachedDef = CacheConverter.convertDefinition(definition, moduleKey)
+            if (definitionCache.addDefinition(cachedDef)) {
+                logger.logging("Cached deferred definition: ${definition.label} -> module ${moduleKey}")
+            }
+        }
+
         val applications = koinMetaDataScanner.scanApplicationsAndConfigurations(
             resolver,
             moduleList
         )
 
-        val doExportDefinitions = doExportDefinitions()
-        if (!doExportDefinitions && defaultModule.definitions.isNotEmpty()){
-            logger.warn("Skip definitions export ...")
-            defaultModule.definitions.clear()
+        applications.forEach { app ->
+            val cachedApp = CacheConverter.convertApplication(app)
+            if (definitionCache.addApplication(cachedApp)) {
+                logger.logging("Cached application: ${app.fullpath}")
+            }
         }
+
+        val doExportDefinitions = doExportDefinitions()
 
         val monitoredDefinitions = (moduleList+defaultModule).flatMap { it.definitions }.filter { it.isMonitored }.filterIsInstance<KoinMetaData.Definition.ClassDefinition>()
         koinCodeGenerator.generateProxies(monitoredDefinitions)
 
         logger.logging("Generate code ...")
-        koinCodeGenerator.generateModules(moduleList, defaultModule, isDefaultModuleActive(), doExportDefinitions)
-        koinCodeGenerator.generateApplications(applications)
+
+        if (isFinalRound && definitionCache.hasData() && !codeAlreadyGenerated) {
+            logger.logging("Final round: Generating all modules from cache...")
+            generateAllFromCache(doExportDefinitions)
+            definitionCache.getAllApplications().forEach { cachedApp ->
+                logger.logging("Generating application: ${cachedApp.fullpath}")
+                CachedApplicationWriter(codeGenerator, cachedApp, definitionCache, logger, isViewModelMPActive).writeApplication()
+            }
+            codeAlreadyGenerated = true
+        } else if (!isFinalRound) {
+            logger.logging("Not final round (${invalidSymbols.size} invalid symbols), deferring code generation")
+        }
 
         val isConfigCheckActive = isConfigCheckActive()
-        // Tags are used to verify generated content (KMP)
-        // Pre-compute batch tag existence for all components before writing
-        val allDefinitions = moduleList.flatMap { it.definitions } + defaultModule.definitions
-        tagResolver.batchCheckTagsExist(moduleList, allDefinitions, applications)
-        
-        KoinTagWriter(codeGenerator, logger, tagResolver)
-            .writeAllTags(moduleList, defaultModule, applications)
+
+        if (isFinalRound && codeAlreadyGenerated) {
+            val allDefinitions = moduleList.flatMap { it.definitions } + defaultModule.definitions
+            tagResolver.batchCheckTagsExist(moduleList, allDefinitions, applications)
+
+            KoinTagWriter(codeGenerator, logger, tagResolver)
+                .writeAllTags(moduleList, defaultModule, applications)
+        }
 
         if (doLogTimes && mainTime != null) {
-            mainTime.elapsedNow()
             logger.warn("Koin Configuration Generated in ${mainTime.elapsedNow()}")
         }
 
@@ -126,11 +192,59 @@ class BuilderProcessor(
             }
 
             if (doLogTimes && checkTime != null) {
-                checkTime.elapsedNow()
                 logger.warn("Koin Configuration Check done in ${checkTime.elapsedNow()}")
             }
         }
-        return emptyList()
+        return invalidSymbols
+    }
+
+    private fun generateAllFromCache(doExportDefinitions: Boolean) {
+        val allCachedModules = definitionCache.getAllModules()
+
+        allCachedModules.filter { !it.isDefault }.forEach { cachedModule ->
+            val definitions = definitionCache.getDefinitionsForModule(cachedModule.key)
+            logger.logging("Generating module ${cachedModule.key} with ${definitions.size} definitions")
+
+            CachedModuleWriter(
+                codeGenerator = codeGenerator,
+                module = cachedModule,
+                definitions = definitions,
+                logger = logger,
+                isViewModelMPActive = isViewModelMPActive,
+                doExportDefinitions = doExportDefinitions
+            ).writeModule()
+        }
+
+        val defaultModuleDefinitions = definitionCache.getDefaultModuleDefinitions()
+        if (isDefaultModuleActive() || defaultModuleDefinitions.isNotEmpty()) {
+            val defaultCachedModule = definitionCache.getDefaultModule() ?: org.koin.compiler.cache.CachedModule(
+                packageName = "",
+                name = "defaultModule",
+                componentsScan = emptySet(),
+                visibility = com.google.devtools.ksp.symbol.Visibility.PUBLIC,
+                isDefault = true,
+                isExpect = false,
+                isActual = false,
+                isSplit = false,
+                type = KoinMetaData.ModuleType.CLASS,
+                includes = null,
+                configurationTags = null,
+                isCreatedAtStart = null
+            )
+
+            if (defaultModuleDefinitions.isNotEmpty()) {
+                logger.logging("Generating default module with ${defaultModuleDefinitions.size} definitions")
+                CachedModuleWriter(
+                    codeGenerator = codeGenerator,
+                    module = defaultCachedModule,
+                    definitions = defaultModuleDefinitions,
+                    logger = logger,
+                    isViewModelMPActive = isViewModelMPActive,
+                    doExportDefinitions = doExportDefinitions,
+                    generateDefaultModule = isDefaultModuleActive()
+                ).writeModule()
+            }
+        }
     }
 
     private fun initComponents(resolver: Resolver) {

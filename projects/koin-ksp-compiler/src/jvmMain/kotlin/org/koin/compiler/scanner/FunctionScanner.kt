@@ -17,6 +17,7 @@ package org.koin.compiler.scanner
 
 import com.google.devtools.ksp.symbol.KSAnnotation
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSFile
 import com.google.devtools.ksp.symbol.KSFunctionDeclaration
 import org.koin.compiler.metadata.*
 import org.koin.compiler.scanner.ext.getParameters
@@ -38,7 +39,8 @@ abstract class FunctionScanner(
         qualifier: String?,
         functionName: String,
         ksFunctionDeclaration: KSFunctionDeclaration,
-        annotations: Map<String, KSAnnotation> = emptyMap()
+        annotations: Map<String, KSAnnotation> = emptyMap(),
+        isMonitored: Boolean = false
     ): KoinMetaData.Definition.FunctionDefinition? {
 
         val foundBindings: List<KSDeclaration> = declaredBindings(annotation)?.let { if (!it.hasDefaultUnitValue()) it else emptyList() } ?: emptyList()
@@ -70,7 +72,9 @@ abstract class FunctionScanner(
                 keyword = extraAnnotationDefinition ?: foundAnnotation,
                 scope = scopeData,
                 isExpect = isExpect,
-                isActual = isActual
+                isActual = isActual,
+                isMonitored = isMonitored,
+                sourceFile = ksFunctionDeclaration.containingFile
             ).apply { isClassFunction = isModuleFunction }
         }
     }

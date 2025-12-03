@@ -18,10 +18,12 @@ package org.koin.compiler.scanner
 import com.google.devtools.ksp.processing.KSPLogger
 import com.google.devtools.ksp.symbol.*
 import org.koin.compiler.metadata.*
+import org.koin.compiler.scanner.ext.getReturnTypeName
 import org.koin.compiler.scanner.ext.filterForbiddenKeywords
 import org.koin.compiler.scanner.ext.getKoinAnnotations
 import org.koin.compiler.scanner.ext.getQualifier
 import org.koin.compiler.scanner.ext.getScopeAnnotation
+import org.koin.core.annotation.Monitor
 
 class FunctionComponentScanner(
     val logger: KSPLogger,
@@ -33,7 +35,7 @@ class FunctionComponentScanner(
     ): KoinMetaData.Definition? {
         val ksFunctionDeclaration = (element as KSFunctionDeclaration)
         val packageName = ksFunctionDeclaration.packageName.asString().filterForbiddenKeywords()
-        val returnedType = ksFunctionDeclaration.returnType?.resolve()?.declaration?.simpleName?.toString()
+        val returnedType = ksFunctionDeclaration.returnType?.getReturnTypeName()
         val qualifier = ksFunctionDeclaration.getQualifier()
 
         return returnedType?.let {
@@ -50,11 +52,17 @@ class FunctionComponentScanner(
             val annotations = element.getKoinAnnotations()
             val scopeAnnotation = annotations.getScopeAnnotation()
 
+            val isMonitored = element.annotations.any { it.shortName.asString() == "Monitor" }
+
+            if (isMonitored) {
+                logger.logging("Koin monitoring active for '$functionName'")
+            }
+
             val definition = if (scopeAnnotation != null){
-                declareDefinition(scopeAnnotation.first, scopeAnnotation.second, packageName, qualifier, functionName, ksFunctionDeclaration, annotations)
+                declareDefinition(scopeAnnotation.first, scopeAnnotation.second, packageName, qualifier, functionName, ksFunctionDeclaration, annotations, isMonitored)
             } else {
                 annotations.firstNotNullOf { (annotationName, annotation) ->
-                    declareDefinition(annotationName, annotation, packageName, qualifier, functionName, ksFunctionDeclaration, annotations)
+                    declareDefinition(annotationName, annotation, packageName, qualifier, functionName, ksFunctionDeclaration, annotations, isMonitored)
                 }
             }
             definition

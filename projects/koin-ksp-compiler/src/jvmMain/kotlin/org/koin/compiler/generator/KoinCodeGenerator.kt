@@ -36,28 +36,29 @@ class KoinCodeGenerator(
         moduleList: List<KoinMetaData.Module>,
         defaultModule: KoinMetaData.Module,
         generateDefaultModule: Boolean,
-        doExportDefinitions: Boolean
+        doExportDefinitions: Boolean,
+        skipDefaultFile: Boolean = false
     ) {
         logger.info("generate ${moduleList.size} modules ...")
-        
+
         // Pre-compute batch tag existence checks for all modules and definitions
         val allDefinitions = moduleList.flatMap { it.definitions } + defaultModule.definitions
         tagResolver.batchCheckTagsExist(moduleList, allDefinitions, emptyList())
-        
+
         // Batch check already generated status for all modules
         moduleList.forEach { module ->
             if (module.alreadyGenerated == null) {
                 module.alreadyGenerated = tagResolver.tagExists(module)
             }
         }
-        
+
         moduleList.forEach {
             val isActualWithLocalDefinitions = it.isActual && it.definitions.all { it.isActual.not() }
             val isNotActual = it.isActual.not()
             if (isNotActual || isActualWithLocalDefinitions) generateModule(it)
         }
 
-        if (defaultModule.definitions.isNotEmpty()) {
+        if (defaultModule.definitions.isNotEmpty() && !skipDefaultFile) {
             generateDefaultFile(defaultModule, generateDefaultModule, doExportDefinitions)
         }
     }

@@ -34,11 +34,10 @@ class ClassComponentScanner(
         val annotations = element.getKoinAnnotations()
         val scopeAnnotation = annotations.getScopeAnnotation()
 
-        // Handle only class annotation
-        val isMonitored = element.annotations.firstOrNull { it.shortName.asString() == Monitor::class.simpleName } != null
+        val isMonitored = element.annotations.any { it.shortName.asString() == "Monitor" }
 
         if (isMonitored){
-            println("Koin monitoring active for '$className'")
+            logger.logging("Koin monitoring active for '$className'")
         }
 
         return if (scopeAnnotation != null){
@@ -93,7 +92,8 @@ class ClassComponentScanner(
                 scope = scopeData,
                 isExpect = isExpect,
                 isActual = isActual,
-                isMonitored = isMonitored
+                isMonitored = isMonitored,
+                sourceFile = ksClassDeclaration.containingFile
             )
         }
     }

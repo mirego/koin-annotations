@@ -187,6 +187,13 @@ internal fun List<KSValueArgument>.getArgument(name : String): String? {
 
 fun KSClassDeclaration.getPackageName() : String = packageName.asString()
 
+fun KSTypeReference.getReturnTypeName(): String? {
+    val element = element
+    if (element is KSClassifierReference) {
+        return element.referencedName()
+    }
+    return resolve().declaration.simpleName.asString()
+}
 
 fun String.filterForbiddenKeywords() : String{
     return split(".").joinToString(".") {

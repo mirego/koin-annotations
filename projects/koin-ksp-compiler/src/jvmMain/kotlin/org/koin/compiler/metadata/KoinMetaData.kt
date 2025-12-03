@@ -16,6 +16,7 @@
 package org.koin.compiler.metadata
 
 import com.google.devtools.ksp.symbol.KSDeclaration
+import com.google.devtools.ksp.symbol.KSFile
 import com.google.devtools.ksp.symbol.KSType
 import com.google.devtools.ksp.symbol.Visibility
 import org.koin.compiler.metadata.KoinMetaData.ConfigurationTag.Companion.DEFAULT
@@ -66,12 +67,20 @@ sealed class KoinMetaData {
         val isExpect : Boolean = false,
         val isActual : Boolean = false,
         val isSplit : Boolean = false,
+        val sourceFile: KSFile? = null,
     ) : KoinMetaData() {
 
         val fullpath = "$packageName.$name"
         val hashId = fullpath.hashCode().absoluteValue.toString(36)
 
         var alreadyGenerated : Boolean? = null
+
+        fun getAllSourceFiles(): List<KSFile> {
+            val files = mutableListOf<KSFile>()
+            sourceFile?.let { files.add(it) }
+            definitions.mapNotNull { it.sourceFile }.forEach { files.add(it) }
+            return files.distinct()
+        }
 
         fun packageName(separator: String): String {
             return if (isDefault) ""
@@ -191,7 +200,8 @@ sealed class KoinMetaData {
         val scope: Scope? = null,
         val isExpect : Boolean,
         val isActual : Boolean,
-        val isMonitored : Boolean = false
+        val isMonitored : Boolean = false,
+        val sourceFile: KSFile? = null
     ) : KoinMetaData() {
 
         var alreadyGenerated : Boolean? = null
@@ -237,8 +247,10 @@ sealed class KoinMetaData {
             bindings: List<KSDeclaration>,
             scope: Scope? = null,
             isExpect : Boolean,
-            isActual : Boolean
-        ) : Definition(functionName, parameters, packageName, qualifier, isCreatedAtStart, keyword, bindings, scope, isExpect,isActual) {
+            isActual : Boolean,
+            isMonitored : Boolean = false,
+            sourceFile: KSFile? = null
+        ) : Definition(functionName, parameters, packageName, qualifier, isCreatedAtStart, keyword, bindings, scope, isExpect, isActual, isMonitored, sourceFile) {
             var isClassFunction: Boolean = true
         }
 
@@ -254,6 +266,7 @@ sealed class KoinMetaData {
             isExpect : Boolean,
             isActual : Boolean,
             isMonitored : Boolean,
+            sourceFile: KSFile? = null
         ) : Definition(
             className,
             constructorParameters,
@@ -265,7 +278,8 @@ sealed class KoinMetaData {
             scope,
             isExpect,
             isActual,
-            isMonitored
+            isMonitored,
+            sourceFile
         )
     }
 

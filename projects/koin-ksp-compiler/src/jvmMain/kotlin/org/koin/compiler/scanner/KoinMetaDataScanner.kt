@@ -49,10 +49,10 @@ class KoinMetaDataScanner(
         addToModule(def, defaultModule, currentIndex)
     }
     
-    // Cache for module lookup optimization
-    private var moduleCache: Map<String, KoinMetaData.Module> = emptyMap()
     private lateinit var currentIndex: List<KoinMetaData.Module>
     private lateinit var defaultModule: KoinMetaData.Module
+
+    private val processedDefinitionKeys = hashSetOf<String>()
 
     fun findInvalidSymbols(resolver: Resolver): List<KSAnnotated> {
         val invalidModuleSymbols = resolver.getInvalidSymbols<Module>()
@@ -176,20 +176,65 @@ class KoinMetaDataScanner(
 
     fun scanKoinModulesAndDefinitions(
         defaultModule: KoinMetaData.Module,
-        resolver: Resolver
+        resolver: Resolver,
+        preexistingModules: List<KoinMetaData.Module> = emptyList()
     ): List<KoinMetaData.Module> {
-        val moduleList = scanClassModules(resolver)
+        val scannedModules = scanClassModules(resolver)
+        val moduleList = if (preexistingModules.isNotEmpty() && scannedModules.isEmpty()) {
+            logger.logging("Using ${preexistingModules.size} pre-existing modules for definition scanning")
+            preexistingModules
+        } else {
+            scannedModules
+        }
         currentIndex = moduleList.generateScanComponentIndex()
         this.defaultModule = defaultModule
-        
-        // Build module lookup cache to optimize addToModule performance
-        moduleCache = buildModuleLookupCache(currentIndex)
-        
+        lazyModuleCache.clear()
+
         scanClassComponents(resolver)
         scanFunctionComponents(resolver)
         scanDefaultProperties(currentIndex+defaultModule, resolver)
         scanExternalDefinitions(resolver)
         return moduleList
+    }
+
+    @OptIn(KspExperimental::class)
+    fun reconstructModulesFromMetaTags(resolver: Resolver): List<KoinMetaData.Module> {
+        logger.logging("Reconstructing modules from MetaModule tags...")
+        return resolver.getDeclarationsFromPackage(GenerationConfig.getGenerationPath())
+            .filter { a -> a.annotations.any { it.shortName.asString() == MetaModule::class.simpleName } }
+            .mapNotNull { declaration ->
+                val annotation = declaration.annotations.first { it.shortName.asString() == MetaModule::class.simpleName }
+                val value = annotation.arguments.firstOrNull { it.name?.asString() == "value" }?.value as? String
+                value?.let {
+                    val lastDotIndex = it.lastIndexOf('.')
+                    val (packageName, moduleName) = if (lastDotIndex >= 0) {
+                        it.substring(0, lastDotIndex) to it.substring(lastDotIndex + 1)
+                    } else {
+                        "" to it
+                    }
+                    logger.logging("Reconstructed module: $packageName.$moduleName")
+                    KoinMetaData.Module(
+                        packageName = packageName,
+                        name = moduleName,
+                        componentsScan = setOf(KoinMetaData.Module.ComponentScan(""))
+                    )
+                }
+            }.toList()
+    }
+
+    fun rescanDefinitionsWithModules(
+        defaultModule: KoinMetaData.Module,
+        moduleList: List<KoinMetaData.Module>,
+        resolver: Resolver
+    ) {
+        logger.logging("Rescanning definitions with ${moduleList.size} reconstructed modules...")
+        currentIndex = moduleList.generateScanComponentIndex()
+        this.defaultModule = defaultModule
+        lazyModuleCache.clear()
+
+        scanClassComponents(resolver)
+        scanFunctionComponents(resolver)
+        scanDefaultProperties(currentIndex + defaultModule, resolver)
     }
 
     private fun scanDefaultProperties(
@@ -300,37 +345,35 @@ class KoinMetaDataScanner(
         definitions.forEach { addToModule(it, defaultModule, currentIndex) }
     }
 
-    private fun buildModuleLookupCache(modules: List<KoinMetaData.Module>): Map<String, KoinMetaData.Module> {
-        val cache = mutableMapOf<String, KoinMetaData.Module>()
-        modules.forEach { module ->
-            module.componentsScan.forEach { scan ->
-                if (scan.packageName.isNotEmpty()) {
-                    cache[scan.packageName] = module
-                }
-            }
-        }
-        return cache
-    }
-    
+    private val lazyModuleCache = mutableMapOf<String, KoinMetaData.Module?>()
+
     private fun findModuleForDefinition(
         definitionPackage: String,
         modules: List<KoinMetaData.Module>,
         defaultModule: KoinMetaData.Module?
     ): KoinMetaData.Module? {
-        // Try cache first for exact package match
-        moduleCache[definitionPackage]?.let { return it }
-        
-        // Try parent package matches in cache
-        var currentPackage = definitionPackage
-        while (currentPackage.contains('.')) {
-            currentPackage = currentPackage.substringBeforeLast('.')
-            moduleCache[currentPackage]?.let { 
-                if (it.acceptDefinition(definitionPackage)) return it 
+        if (lazyModuleCache.containsKey(definitionPackage)) {
+            return lazyModuleCache[definitionPackage] ?: defaultModule
+        }
+
+        val foundModule = computeModuleForPackage(definitionPackage, modules)
+        lazyModuleCache[definitionPackage] = foundModule
+        return foundModule ?: defaultModule
+    }
+
+    private fun computeModuleForPackage(
+        definitionPackage: String,
+        modules: List<KoinMetaData.Module>
+    ): KoinMetaData.Module? {
+        for (module in modules) {
+            for (scan in module.componentsScan) {
+                if (scan.packageName.isNotEmpty() && scan.packageName == definitionPackage) {
+                    return module
+                }
             }
         }
-        
-        // Fallback to original linear search if not found in cache
-        return modules.firstOrNull { it.acceptDefinition(definitionPackage) } ?: defaultModule
+
+        return modules.firstOrNull { it.acceptDefinition(definitionPackage) }
     }
 
     private fun addToModule(
@@ -339,9 +382,16 @@ class KoinMetaDataScanner(
         modules: List<KoinMetaData.Module>
     ) {
         val definitionPackage = definition.packageName
-        val foundModule = findModuleForDefinition(definitionPackage, modules, defaultModule)!!
-        val alreadyExists = foundModule.definitions.contains(definition)
-        if (!alreadyExists) {
+        var foundModule = findModuleForDefinition(definitionPackage, modules, defaultModule)!!
+
+        if (foundModule != defaultModule && foundModule.alreadyGenerated == true) {
+            logger.logging("Module '${foundModule.name}' already generated. Adding '$definitionPackage.${definition.label}' to defaultModule as external definition")
+            foundModule = defaultModule
+        }
+
+        val definitionKey = generateDefinitionKey(definition, foundModule)
+        if (definitionKey !in processedDefinitionKeys) {
+            processedDefinitionKeys.add(definitionKey)
             if (foundModule == defaultModule) {
                 logger.logging("No module found for '$definitionPackage.${definition.label}'. Definition is added to 'defaultModule'")
             }
@@ -349,6 +399,11 @@ class KoinMetaDataScanner(
         } else {
             logger.logging("skip addToModule - definition(class) -> $definition -> module $foundModule - already exists")
         }
+    }
+
+    private fun generateDefinitionKey(def: KoinMetaData.Definition, module: KoinMetaData.Module): String {
+        val scopeKey = def.scope?.getValue() ?: "no-scope"
+        return "${module.fullpath}|${def.packageName}|${def.label}|$scopeKey|${def.isExpect}"
     }
 
     private fun logInvalidEntities(classDeclarationList: List<KSAnnotated>) {

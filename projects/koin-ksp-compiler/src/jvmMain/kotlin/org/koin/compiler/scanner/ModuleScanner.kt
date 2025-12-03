@@ -19,10 +19,12 @@ import com.google.devtools.ksp.getVisibility
 import com.google.devtools.ksp.processing.KSPLogger
 import com.google.devtools.ksp.symbol.*
 import org.koin.compiler.metadata.*
+import org.koin.compiler.scanner.ext.getReturnTypeName
 import org.koin.compiler.scanner.ext.*
 import org.koin.core.annotation.ComponentScan
 import org.koin.core.annotation.Configuration
 import org.koin.core.annotation.Module
+import org.koin.core.annotation.Monitor
 
 class ModuleScanner(
     val logger: KSPLogger
@@ -56,7 +58,8 @@ class ModuleScanner(
             isCreatedAtStart = isCreatedAtStart,
             visibility = declaration.getVisibility(),
             isExpect = isExpect,
-            isActual = isActual
+            isActual = isActual,
+            sourceFile = declaration.containingFile
         )
 
         val annotatedFunctions = declaration.getAllFunctions()
@@ -96,7 +99,7 @@ class ModuleScanner(
     private fun addFunctionDefinition(element: KSAnnotated): KoinMetaData.Definition? {
         val ksFunctionDeclaration = (element as KSFunctionDeclaration)
         val packageName = ksFunctionDeclaration.packageName.asString().filterForbiddenKeywords()
-        val returnedType = ksFunctionDeclaration.returnType?.resolve()?.declaration?.simpleName?.toString()
+        val returnedType = ksFunctionDeclaration.returnType?.getReturnTypeName()
         val qualifier = ksFunctionDeclaration.getQualifier()
 
         return returnedType?.let {
@@ -104,11 +107,17 @@ class ModuleScanner(
             val annotations = element.getKoinAnnotations()
             val scopeAnnotation = annotations.getScopeAnnotation()
 
+            val isMonitored = element.annotations.any { it.shortName.asString() == "Monitor" }
+
+            if (isMonitored) {
+                logger.logging("Koin monitoring active for '$functionName'")
+            }
+
             return if (scopeAnnotation != null){
-                declareDefinition(scopeAnnotation.first, scopeAnnotation.second, packageName, qualifier, functionName, ksFunctionDeclaration, annotations)
+                declareDefinition(scopeAnnotation.first, scopeAnnotation.second, packageName, qualifier, functionName, ksFunctionDeclaration, annotations, isMonitored)
             } else {
                 annotations.firstNotNullOf { (annotationName, annotation) ->
-                    declareDefinition(annotationName, annotation, packageName, qualifier, functionName, ksFunctionDeclaration, annotations)
+                    declareDefinition(annotationName, annotation, packageName, qualifier, functionName, ksFunctionDeclaration, annotations, isMonitored)
                 }
             }
         }

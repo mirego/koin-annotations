@@ -166,7 +166,7 @@ abstract class ModuleWriter(
     }
 
     open fun writeDefinitions() {
-        val (standardDefinitions, scopeDefinitions) = module.definitions.sortedBy { it.packageName+""+it.label } .partition { it.isNotScoped() }
+        val (standardDefinitions, scopeDefinitions) = module.definitions.sortedBy { it.packageName+"."+it.label } .partition { it.isNotScoped() }
 
         standardDefinitions.forEach { definitionFactory.writeDefinition(it, module) }
 
@@ -207,13 +207,13 @@ abstract class ModuleWriter(
     private fun generateScopeFooter(): String = "${TAB}}"
 
     open fun writeExternalDefinitionCalls() {
-        if (module.externalDefinitions.sortedBy { it.name } .isNotEmpty()){
+        if (module.externalDefinitions.isNotEmpty()){
             writeln(TAB+generateExternalDefinitionCalls())
         }
     }
 
     private fun generateExternalDefinitionCalls(): String =
-        module.externalDefinitions.joinToString(separator = "\n${TAB}") { "${it.name}()" }
+        module.externalDefinitions.sortedBy { it.name }.joinToString(separator = "\n${TAB}") { "${it.name}()" }
 
     private fun writeModuleFooterWarning(){
         writeln("//DefaultModule generation is disabled. Use arg(\"KOIN_DEFAULT_MODULE\",\"true\") KSP option to activate DefaultModule generation.")

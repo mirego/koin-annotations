@@ -16,6 +16,7 @@
 package org.koin.compiler.generator
 
 import com.google.devtools.ksp.processing.CodeGenerator
+import com.google.devtools.ksp.symbol.KSFile
 import org.koin.compiler.metadata.KoinMetaData
 import org.koin.compiler.metadata.tag.KoinTagWriter
 import org.koin.compiler.metadata.tag.TagResolver
@@ -33,6 +34,11 @@ class DefaultModuleWriter(
 
     override val hasExternalDefinitions: Boolean = true
     override val generateModuleBody: Boolean = generateDefaultModule
+
+    override val sourceFiles: List<KSFile>
+        get() = module.getAllSourceFiles()
+
+    override val isAggregating: Boolean = true
 
     override fun writeModuleFooter(closeBrackets : Boolean) {
         writeln(DEFAULT_MODULE_FOOTER)
